@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JARVIS Mentor</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;gap:16px;padding:24px 16px;box-sizing:border-box;text-align:center;font:17px system-ui,sans-serif;color:#3a0d0d;background:radial-gradient(circle at 50% 35%,#d9f1ff,#fff6df 55%,#ffe3a6)}
+h1{margin:0;color:#b5121b;letter-spacing:4px}
+#orb{width:200px;height:200px;border-radius:50%;border:10px solid #b5121b;box-shadow:0 0 0 7px #e5a50a,0 0 40px #21b7ff;background:radial-gradient(circle,#fff 20%,#21b7ff 45%,#fff 58%,#ffd861 70%)}
+.busy #orb{animation:p 1s infinite alternate}
+@keyframes p{to{transform:scale(1.08)}}
+button{font:inherit;cursor:pointer;border:2px solid #e5a50a;border-radius:12px;background:#fff;color:inherit;padding:10px 18px}
+#mic{background:#b5121b;color:#fff;font-weight:700}
+#mic.on{background:#12804a}
+#status{color:#0668b3;font-weight:600}
+#heard{max-width:520px}
+</style>
+</head>
+<body>
+<h1>JARVIS</h1>
+<button id="orb" aria-label="JARVIS ko roko"></button>
+<button id="mic">Mic On karo</button>
+<div id="status" role="status">Pehle Gemini key lagao.</div>
+<div id="heard"></div>
+<div><button id="keyBtn">Gemini Key</button> <button id="forget">Baatein bhool jao</button></div>
+<script>
+const $=id=>document.getElementById(id);
+const get=k=>{try{return localStorage.getItem(k)}catch{return null}};
+const put=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+let key=get('jv_key');try{key=JSON.parse(key)||''}catch{key=''}
+let hist=[];try{hist=JSON.parse(get('jm_hist'))||[]}catch{}
+let ac,src,why='',on=false,busy=false,live=false,turn=0,rec;
+const status=t=>$('status').textContent=t;
+function ui(){$('mic').textContent=on?'Mic Off karo':'Mic On karo';$('mic').className=on?'on':'';document.body.className=busy?'busy':''}
+function listen(){
+ if(!on||busy||live)return;
+ try{rec.start();live=true;status('Sun raha hoon…')}catch{setTimeout(listen,500)}
+}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){
+ rec=new SR();rec.lang='ur-PK';
+ rec.onresult=e=>{const t=e.results[e.resultIndex][0].transcript.trim();if(t&&!busy)ask(t)};
+ rec.onend=()=>{live=false;setTimeout(listen,300)};
+ rec.onerror=e=>{if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)){on=false;ui();status('Mic nahi mila. Address bar ke lock icon se Allow karo.')}};
+}
+async function ask(text){
+ busy=true;const id=++turn;try{rec.abort()}catch{}ui();status('Soch raha hoon…');$('heard').textContent='Tumne kaha: '+text;
+ const user={role:'user',parts:[{text}]};
+ let reply,hindi;
+ try{
+  const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',signal:AbortSignal.timeout(12000),headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({
+   systemInstruction:{parts:[{text:'Tum JARVIS ho, ek friendly mentor. Dost ki tarah hausla do, sach bolo, aasan misaal do, aur zaroorat ho to ek agla chhota qadam batao. Sirf 1-3 chhote sentences. Pakka na ho to saaf bolo. User ki trading strategy: 9 aur 15 EMA crossover, sirf demo, candle close ke baad entry, choppy market mein no trade, din mein max 3-5 trades, lagatar 2 loss par stop. JSON do: {"reply":"Roman Urdu","hindi":"wahi jawab Devanagari script mein"}'}]},
+   contents:[...hist,user],generationConfig:{responseMimeType:'application/json',thinkingConfig:{thinkingLevel:'low'}}})});
+  if(!r.ok)throw Error(r.status);
+  const raw=(await r.json()).candidates[0].content.parts.map(p=>p.thought?'':p.text||'').join('');
+  ({reply,hindi}=JSON.parse(raw));if(!reply)throw Error('empty');
+  if(id!==turn)return;
+  hist=[...hist,user,{role:'model',parts:[{text:JSON.stringify({reply})}]}].slice(-20);put('jm_hist',JSON.stringify(hist));
+ }catch(e){if(id!==turn)return;reply='Jawab nahi aaya. Key aur internet check karo. Code: '+(e.message||e.name);hindi=''}
+ hd(reply,hindi,id);
+}
+function hush(){window.speechSynthesis?.cancel();if(src){src.onended=null;src.stop();src=null}}
+async function hd(reply,hindi,id){
+ status('Awaaz ban rahi hai…');
+ let err;
+ for(const m of ['gemini-3.8-flash-lite-tts','gemini-3.8-flash-tts']){
+  try{
+   const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`,{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{role:'user',parts:[{text:hindi||reply,speechMetadata:{style:'warm friendly mentor, natural conversational Urdu'}}]}],generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{voice:'Charon'}}}})});
+   if(!r.ok)throw Error(r.status);
+   const bytes=Uint8Array.from(atob((await r.json()).candidates[0].content.parts[0].inlineData.data),c=>c.charCodeAt(0));
+   const audio=await ac.decodeAudioData(bytes.buffer);await ac.resume();
+   if(id!==turn)return;
+   why='';status(reply);src=ac.createBufferSource();src.buffer=audio;src.connect(ac.destination);src.onended=()=>done(id);src.start();return;
+  }catch(e){err=e.name==='TimeoutError'?'timeout':e.message||e.name;if(id!==turn)return}
+ }
+ why=' [HD awaaz fail: '+err+']';speak(reply,hindi,id);
+}
+function speak(reply,hindi,id){
+ status(reply+why);
+ if(!window.speechSynthesis)return done(id);
+ const vs=speechSynthesis.getVoices(),find=l=>{const m=vs.filter(v=>v.lang.startsWith(l));return m.find(v=>/natural|google/i.test(v.name))||m[0]};
+ const hv=hindi&&find('hi'),u=window.u=new SpeechSynthesisUtterance(hv?hindi:reply),v=hv||find('en-IN')||find('en');
+ if(v){u.voice=v;u.lang=v.lang}
+ const timer=setTimeout(()=>done(id),5000+u.text.length*120);
+ u.onend=u.onerror=()=>{clearTimeout(timer);done(id)};
+ speechSynthesis.speak(u);
+}
+function done(id){if(id!==turn)return;busy=false;ui();setTimeout(listen,300)}
+$('mic').onclick=()=>{
+ if(!rec)return status('Is browser mein mic support nahi. Safari try karo.');
+ if(!key)return status('Pehle Gemini Key button se key lagao.');
+ ac=ac||new AudioContext();ac.resume();
+ on=!on;turn++;busy=false;hush();
+ if(on)listen();else{try{rec.abort()}catch{}status('Mic band.')}
+ ui();
+};
+$('orb').onclick=()=>{if(busy){turn++;hush();done(turn)}};
+$('keyBtn').onclick=()=>{const k=prompt('Gemini API key paste karo:',key);if(k!==null){key=k.trim();put('jv_key',JSON.stringify(key));status(key?'Key save ho gayi. Mic On karo.':'Key hata di.')}};
+$('forget').onclick=()=>{if(confirm('Purani baatein delete karein?')){hist=[];put('jm_hist','[]')}};
+window.speechSynthesis?.getVoices();
+</script>
+</body>
+</html>
